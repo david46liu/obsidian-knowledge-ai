@@ -128,6 +128,62 @@ describe('imageExtractor.extract', () => {
   });
 });
 
+describe('configurable OCR endpoint', () => {
+  const withEndpoint = (endpoint: string) => () => ({ ...defaultConfig(), ocrEndpoint: endpoint, ocrTimeoutMs: 5000 });
+
+  it('posts the image bytes to the endpoint and uses its text', async () => {
+    const ocrHost = makeMockOcrHost('builtin-should-not-run');
+    const fetchMock = vi.fn().mockResolvedValue(new Response('接口文本', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const ext = makeImageExtractor({
+      resolveVisionClient: () => null,
+      ocrHost,
+      config: withEndpoint('http://127.0.0.1:8765/ocr'),
+      logger: noopLogger,
+    });
+    const r = await ext.extract(tinyBytes, { filename: 'y.png', mimeType: 'image/png' });
+
+    expect(r.markdown).toContain('接口文本');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8765/ocr');
+    expect(ocrHost.recognize).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it('falls back to the built-in OCR when the endpoint is unreachable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
+    const ocrHost = makeMockOcrHost('内置文本');
+
+    const ext = makeImageExtractor({
+      resolveVisionClient: () => null,
+      ocrHost,
+      config: withEndpoint('http://127.0.0.1:9/ocr'),
+      logger: noopLogger,
+    });
+    const r = await ext.extract(tinyBytes, { filename: 'z.png', mimeType: 'image/png' });
+
+    expect(r.markdown).toContain('内置文本');
+    expect(ocrHost.recognize).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
+  it('still honours ocrEnabled=false with an endpoint configured', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const ext = makeImageExtractor({
+      resolveVisionClient: () => null,
+      ocrHost: null,
+      config: () => ({ ...defaultConfig(), ocrEnabled: false, ocrEndpoint: 'http://127.0.0.1:8765/ocr' }),
+      logger: noopLogger,
+    });
+    const r = await ext.extract(tinyBytes, { filename: 'w.png', mimeType: 'image/png' });
+    expect(r.markdown).toContain('图片索引失败');
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('buildImageMarkdown', () => {
   it('renders both sections in expected order', () => {
     const md = buildImageMarkdown({ filename: 'a.png', ocrText: 'ocr', visionText: 'vis' });

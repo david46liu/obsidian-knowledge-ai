@@ -9,6 +9,7 @@ import type { BM25Store } from 'src/retrieval/bm25';
 import type { IndexerEventBus } from 'src/indexer/events';
 import type { ChunkProduct, ScanResult } from 'src/indexer/types';
 import type { ExtractorRegistry } from 'src/extraction/registry';
+import type { Extractor } from 'src/extraction/types';
 import type { ScannedFile } from 'src/indexer/scan';
 import type { IWorkerHost } from 'src/extraction/worker/types';
 import type { LaneScheduler } from 'src/extraction/worker/laneScheduler';
@@ -100,6 +101,18 @@ export class IndexService {
     this.deps.eventBus.emit('index:dirty-changed', { notebookId, dirty: true, reason: 'vault-event' });
   }
 
+  /**
+   * Image formats are extracted on the main thread by `imageExtractor` (vision
+   * LLM + OCR) and never registered in the worker-backed registry, so a plain
+   * registry lookup reports "no extractor for .png" and images are skipped or
+   * never re-indexed. Resolve images here first, everywhere extraction is
+   * resolved, so all three call sites behave the same.
+   */
+  private resolveExtractor(ext: string): Extractor | undefined {
+    if (IMAGE_EXTS.has(ext) && this.deps.imageExtractor) return this.deps.imageExtractor;
+    return this.deps.extractorRegistry.syncGet(ext);
+  }
+
   async ensureBM25ForNotebook(notebookId: NotebookId): Promise<void> {
     const notebook = await this.deps.notebookStatePort.getNotebook(notebookId);
     if (!notebook) return;
@@ -119,7 +132,7 @@ export class IndexService {
 
       const path = this.deps.pathMap.alivePathsFor(entry.fileHash)[0];
       const ext = path?.split('.').pop()?.toLowerCase() ?? '';
-      const cachedExtractor = this.deps.extractorRegistry.syncGet(ext);
+      const cachedExtractor = this.resolveExtractor(ext);
       if (!cachedExtractor) { staleCount++; continue; }
       const expected = computeParserVersion(cachedExtractor.version, extractorOptsKey(ext, notebook));
       if (hce.chunkingVersion !== CHUNKING_VERSION || hce.parserVersion !== expected) {
@@ -161,7 +174,7 @@ export class IndexService {
       if (!hce) return true;
       if (hce.status !== 'ok' && hce.status !== 'error') return true;
       const ext = path.split('.').pop()?.toLowerCase() ?? '';
-      const cachedExtractor = this.deps.extractorRegistry.syncGet(ext);
+      const cachedExtractor = this.resolveExtractor(ext);
       if (!cachedExtractor) return true;
       const expected = computeParserVersion(cachedExtractor.version, extractorOptsKey(ext, notebook));
       return hce.parserVersion === expected;
@@ -182,7 +195,7 @@ export class IndexService {
       if (!stat) return { kind: 'error', hash: '', size: 0, parserVersion: 0, errorMessage: `file gone: ${path}` };
 
       const ext = path.split('.').pop()?.toLowerCase() ?? '';
-      const extractor = await this.deps.extractorRegistry.get(ext);
+      const extractor = this.resolveExtractor(ext) ?? await this.deps.extractorRegistry.get(ext);
       if (!extractor) {
         return { kind: 'error', hash: '', size: stat.size, parserVersion: 0, errorMessage: `no extractor for .${ext}` };
       }

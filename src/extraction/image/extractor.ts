@@ -10,6 +10,8 @@ export interface ImageConfigSnapshot {
   ocrLangs: string[];
   visionEnabled: boolean;
   maxImageBytes: number;
+  ocrEndpoint?: string;
+  ocrTimeoutMs?: number;
 }
 
 export interface ImageExtractorDeps {
@@ -46,9 +48,7 @@ async function extract(
     };
   }
 
-  const ocrPromise = (cfg.ocrEnabled && deps.ocrHost)
-    ? deps.ocrHost.recognize(bytes, mimeType)
-    : Promise.reject(new Error('ocr disabled or unavailable'));
+  const ocrPromise = recognizeText(deps, cfg, bytes, mimeType);
 
   const visionPromise = (async () => {
     if (!cfg.visionEnabled) throw new Error('vision disabled');
@@ -63,7 +63,7 @@ async function extract(
   const ocrText = ocrResult.status === 'fulfilled' ? ocrResult.value.text.trim() : null;
   const visionText = visionResult.status === 'fulfilled' ? visionResult.value.trim() : null;
 
-  if (ocrResult.status === 'rejected' && cfg.ocrEnabled && deps.ocrHost) {
+  if (ocrResult.status === 'rejected' && cfg.ocrEnabled) {
     deps.logger.warn(`OCR failed for ${filename}: ${ocrResult.reason}`);
   }
   if (visionResult.status === 'rejected' && cfg.visionEnabled) {
@@ -74,6 +74,54 @@ async function extract(
     markdown: buildImageMarkdown({ filename, ocrText, visionText }),
     locatorMap: [],
   };
+}
+
+/**
+ * OCR entry point. Uses the configured HTTP endpoint when present, falling back
+ * to the bundled tesseract worker if the endpoint is unreachable, so a stale
+ * service URL degrades instead of losing the whole image.
+ */
+async function recognizeText(
+  deps: ImageExtractorDeps,
+  cfg: ImageConfigSnapshot,
+  bytes: ArrayBuffer,
+  mimeType: string,
+): Promise<{ text: string; confidence: number }> {
+  if (!cfg.ocrEnabled) throw new Error('ocr disabled or unavailable');
+  const endpoint = cfg.ocrEndpoint?.trim();
+  if (endpoint) {
+    try {
+      return await recognizeViaEndpoint(endpoint, cfg.ocrTimeoutMs, bytes, mimeType);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      deps.logger.warn(`OCR endpoint ${endpoint} failed (${reason}); falling back to built-in OCR`);
+    }
+  }
+  if (!deps.ocrHost) throw new Error('ocr unavailable');
+  return deps.ocrHost.recognize(bytes, mimeType);
+}
+
+async function recognizeViaEndpoint(
+  endpoint: string,
+  timeoutMs: number | undefined,
+  bytes: ArrayBuffer,
+  mimeType: string,
+): Promise<{ text: string; confidence: number }> {
+  const timeout = timeoutMs && timeoutMs > 0 ? timeoutMs : 60_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': mimeType },
+      body: bytes,
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return { text: await res.text(), confidence: 0 };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function buildImageMarkdown(p: {

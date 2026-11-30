@@ -13,7 +13,8 @@ import { TokenLimitError, friendlyTokenLimitMessage } from 'src/providers/errors
 // the assistant to ~24 chunks of context; with topK=15 and chunk_max=500 we
 // were not even close to filling the budget. 32k lets us comfortably fit
 // topK=15 chunks plus history without truncation.
-const MAX_CONTEXT_TOKENS = 32000;
+/** Fallback budget when the assigned provider does not declare its context window. */
+const DEFAULT_CONTEXT_BUDGET = 32000;
 const DEFAULT_TOP_K = 15;
 const ASSISTANT_MAX_TOKENS = 4096;
 const DEFAULT_EXPAND_NEIGHBORS = 1;
@@ -37,6 +38,40 @@ const QUERY_EXPANSION_SYSTEM_PROMPT = [
   '严格输出 JSON 数组，例如：["改写1","改写2","改写3"]。',
   '不要解释，不要 markdown 代码块，不要其他任何字符。',
 ].join('\n');
+
+/**
+ * Rough token estimate: CJK code points count as one token each, everything
+ * else at ~3.6 chars per token. Deliberately pessimistic — an over-estimate
+ * only drops a chunk, an under-estimate fails the whole request.
+ */
+function estimateTokens(text: string): number {
+  let cjk = 0;
+  for (const ch of text) {
+    if ((ch.codePointAt(0) ?? 0) >= 0x2e80) cjk++;
+  }
+  return cjk + Math.ceil((text.length - cjk) / 3.6);
+}
+
+/**
+ * Prompt budget for retrieved chunks: whatever the context window leaves after
+ * the fixed system prompt, the conversation history, the user question, the
+ * requested completion length and a small safety margin.
+ */
+function contextBudget(
+  contextWindow: number,
+  systemPrompt: string,
+  history: ChatTurn[],
+  userText: string,
+  reservedCompletionTokens: number
+): number {
+  if (!(contextWindow > 0)) return DEFAULT_CONTEXT_BUDGET;
+  const fixed = estimateTokens(systemPrompt)
+    + estimateTokens(userText)
+    + history.reduce((sum, turn) => sum + estimateTokens(turn.content), 0);
+  const margin = Math.ceil(contextWindow * 0.03);
+  const available = contextWindow - fixed - reservedCompletionTokens - margin;
+  return Math.max(512, Math.min(contextWindow, available));
+}
 
 const DEFAULT_SYSTEM_PROMPT = [
   '你是基于用户笔记的智能助手。',
@@ -160,7 +195,6 @@ export class ChatService {
 
       const rawPrompt = await this.deps.getNotebookSystemPrompt(notebookId);
       const systemPrompt = (rawPrompt && rawPrompt.trim()) || DEFAULT_SYSTEM_PROMPT;
-      const messages = this.buildMessages(systemPrompt, citations, hits, history, userText);
 
       const resolved = this.deps.resolveTaskClient();
       if (!resolved) {
@@ -168,6 +202,14 @@ export class ChatService {
         return;
       }
       resolvedModel = resolved.model;
+
+      // Size the retrieval budget to the model that will actually answer, not to
+      // the hard-coded default; otherwise a 16K local model overflows on any
+      // notebook with a few large chunks.
+      const contextWindow = resolved.client.capabilities.maxContextTokens ?? 0;
+      const messages = this.buildMessages(
+        systemPrompt, citations, hits, history, userText, contextWindow,
+      );
 
       yield { type: 'generating' };
 
@@ -381,10 +423,11 @@ export class ChatService {
     citations: Citation[],
     hits: SearchHit[],
     history: ChatTurn[],
-    userText: string
+    userText: string,
+    contextWindow = 0
   ): ChatMessage[] {
     const lines: string[] = [systemPrompt, '', '== 资料 =='];
-    let budget = MAX_CONTEXT_TOKENS;
+    let budget = contextBudget(contextWindow, systemPrompt, history, userText, ASSISTANT_MAX_TOKENS);
     for (let i = 0; i < hits.length; i++) {
       const c = citations[i];
       const chunk = hits[i].chunk;
