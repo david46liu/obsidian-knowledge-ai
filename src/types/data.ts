@@ -222,6 +222,13 @@ export interface ImageConfig {
   ocrLangs: string[];
   visionEnabled: boolean;
   maxImageBytes: number;
+  /**
+   * Optional HTTP OCR backend: POST raw image bytes, expect UTF-8 text back.
+   * Empty/absent = the bundled tesseract worker.
+   */
+  ocrEndpoint?: string;
+  /** Request timeout for {@link ocrEndpoint}, in ms. Defaults to 60000. */
+  ocrTimeoutMs?: number;
 }
 
 export interface PluginData {

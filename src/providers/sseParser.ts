@@ -43,10 +43,14 @@ function parseBlock(block: string): StreamEvent | null {
     if (raw === '[DONE]') { hasDone = true; continue; }
     try {
       const json = JSON.parse(raw) as {
-        choices?: Array<{ delta?: { content?: string } }>;
+        choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
         usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
       };
-      const content = json.choices?.[0]?.delta?.content;
+      const delta = json.choices?.[0]?.delta;
+      // Thinking models (DeepSeek-R1, Qwen3, ...) stream chain-of-thought into
+      // `reasoning_content`; without this fallback a streaming answer renders
+      // blank while the non-streaming path works fine.
+      const content = delta?.content || delta?.reasoning_content;
       if (content !== undefined && content !== '') {
         return { type: 'delta', content };
       }

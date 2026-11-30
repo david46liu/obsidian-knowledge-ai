@@ -78,6 +78,41 @@ export function ImageSection({ config, ocrStatus, ocrErrorMessage, onConfigChang
 
           <div className="setting-item">
             <div className="setting-item-info">
+              <div className="setting-item-name">{t('image.ocr.endpointName')}</div>
+              <div className="setting-item-description">{t('image.ocr.endpointDesc')}</div>
+            </div>
+            <div className="setting-item-control">
+              <input
+                type="text"
+                placeholder="http://host:port/ocr"
+                value={config.ocrEndpoint ?? ''}
+                onChange={e => onConfigChange({ ocrEndpoint: e.target.value.trim() || undefined })}
+                style={{ width: '260px' }}
+              />
+            </div>
+          </div>
+
+          {config.ocrEndpoint && (
+            <div className="setting-item">
+              <div className="setting-item-info">
+                <div className="setting-item-name">{t('image.ocr.timeoutName')}</div>
+                <div className="setting-item-description">{t('image.ocr.timeoutDesc')}</div>
+              </div>
+              <div className="setting-item-control">
+                <input
+                  type="number"
+                  min={1000}
+                  step={1000}
+                  value={config.ocrTimeoutMs ?? 60000}
+                  onChange={e => onConfigChange({ ocrTimeoutMs: Math.max(1000, Number(e.target.value) || 60000) })}
+                  style={{ width: '120px' }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="setting-item">
+            <div className="setting-item-info">
               <div className="setting-item-name">{t('image.ocr.statusName')}</div>
             </div>
             <div className="setting-item-control">

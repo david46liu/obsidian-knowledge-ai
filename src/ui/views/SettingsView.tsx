@@ -192,9 +192,17 @@ export function SettingsView() {
       recursive: notebookDraft.recursive,
       ...(excludeGlobs.length > 0 ? { excludeGlobs } : {}),
     };
+    // Only the primary source is edited in this form; keep every other source
+    // instead of collapsing the notebook down to a single folder.
+    const existingSources = editingNotebook.sources ?? [];
+    const sources: Source[] = existingSources.length > 0
+      ? existingSources.some(s => s.path === updatedSource.path)
+        ? existingSources
+        : [updatedSource, ...existingSources.slice(1)]
+      : [updatedSource];
     await services.updateNotebook(editingNotebook.id, {
       name: notebookDraft.name,
-      sources: [updatedSource],
+      sources,
       systemPrompt: notebookDraft.systemPrompt,
       fileExtensions: optionsState.fileExtensions,
       officeOptions: optionsState.officeOptions,

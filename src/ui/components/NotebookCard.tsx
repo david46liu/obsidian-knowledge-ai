@@ -33,7 +33,7 @@ export function NotebookCard({ notebook, onOpen, onReindex, onEdit, onDelete, ev
           <strong>{notebook.name}</strong>
           <span style={{ marginLeft: '8px' }}>{STATUS_BADGE[notebook.status] ?? notebook.status}</span>
           <div style={{ color: 'var(--text-muted)', fontSize: '0.85em' }}>
-            {notebook.sources[0]?.path}
+            {(notebook.sources ?? []).map(s => s.path).join(' · ')}
             {notebook.stats && (
               <span> · {t('notebook.statsFiles', { count: notebook.stats.fileCount })} · {t('notebook.statsChunks', { count: notebook.stats.chunkCount })}</span>
             )}
